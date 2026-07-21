@@ -1,0 +1,290 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+// Get a free hosted Postgres database in seconds: `npx create-db`
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id              String    @id @default(cuid())
+  firstName       String
+  lastName        String
+  email           String    @unique
+  password        String
+  phone           String?
+  role            String    @default("staff") // admin, manager, staff
+  isActive        Boolean   @default(true)
+  emailVerifiedAt DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  uploads         Upload[]
+}
+
+model Category {
+  id       String  @id @default(cuid())
+  name     String
+  uploadId String?
+  upload   Upload? @relation(fields: [uploadId], references: [id], onDelete: SetNull)
+
+  isActive   Boolean @default(true)
+  isFeatured Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  products Product[]
+
+  @@index([uploadId])
+}
+
+model Product {
+  id    String @id @default(cuid())
+  name  String
+  price Float
+
+  categoryId String
+  category   Category @relation(fields: [categoryId], references: [id])
+
+  uploadId String?
+  upload   Upload? @relation(fields: [uploadId], references: [id])
+
+  optionGroups     ProductOptionGroup[]
+  reservationItems ReservationItem[]
+
+  isActive   Boolean @default(true)
+  isFeatured Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model ProductOption {
+  id String @id @default(cuid())
+
+  groupId String
+  group   ProductOptionGroup @relation(fields: [groupId], references: [id])
+
+  name  String?
+  price Float   @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model ProductOptionGroup {
+  id String @id @default(cuid())
+
+  productId String
+  product   Product @relation(fields: [productId], references: [id])
+
+  name String
+
+  required  Boolean @default(false)
+  multiple  Boolean @default(false)
+  sortOrder Int     @default(0)
+
+  options ProductOption[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model ReservationBuyer {
+  id    String  @id @default(cuid())
+  name  String
+  phone String
+  email String?
+
+  reservations Reservation[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([phone])
+}
+
+enum DiscountType {
+  FLAT
+  PERCENT
+  FREE_DELIVERY
+}
+
+model PromoCode {
+  id            String       @id @default(cuid())
+  code          String       @unique
+  discountType  DiscountType
+  value         Float?
+  maxUses       Int?
+  usedCount     Int          @default(0)
+  minOrderValue Float?
+  startsAt      DateTime?
+  expiresAt     DateTime?
+  isActive      Boolean      @default(true)
+
+  reservations Reservation[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Area {
+  id          String  @id @default(cuid())
+  name        String
+  description String?
+  isActive    Boolean @default(true)
+
+  deliveryAreas DeliveryArea[]
+  locationAreas LocationArea[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model DeliveryArea {
+  id            String  @id @default(cuid())
+  areaId        String
+  area          Area    @relation(fields: [areaId], references: [id])
+  deliveryFee   Float   @default(0)
+  estimatedTime Int?
+  isActive      Boolean @default(true)
+
+  reservations Reservation[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([areaId])
+}
+
+model LocationArea {
+  id       String  @id @default(cuid())
+  areaId   String
+  area     Area    @relation(fields: [areaId], references: [id])
+  address  String
+  phone    String?
+  isActive Boolean @default(true)
+
+  reservations Reservation[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([areaId])
+}
+
+enum Weekday {
+  MONDAY
+  TUESDAY
+  WEDNESDAY
+  THURSDAY
+  FRIDAY
+  SATURDAY
+  SUNDAY
+}
+
+model PickupHours {
+  id       String  @id @default(cuid())
+  day      Weekday @unique
+  opensAt  String
+  closesAt String
+  isClosed Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+enum FulfillmentType {
+  DELIVERY
+  PICKUP
+}
+
+enum ReservationStatus {
+  PENDING
+  CONFIRMED
+  PREPARING
+  OUT_FOR_DELIVERY
+  READY_FOR_PICKUP
+  COMPLETED
+  CANCELLED
+}
+
+model Reservation {
+  id String @id @default(cuid())
+
+  buyerId String?
+  buyer   ReservationBuyer? @relation(fields: [buyerId], references: [id])
+
+  type            FulfillmentType?
+  scheduledFor    DateTime?
+  deliveryAddress String?
+
+  areaId String?
+  area   DeliveryArea? @relation(fields: [areaId], references: [id])
+
+  locationAreaId String?
+  locationArea   LocationArea? @relation(fields: [locationAreaId], references: [id])
+
+  promoCodeId String?
+  promoCode   PromoCode? @relation(fields: [promoCodeId], references: [id])
+
+  discount    Float @default(0)
+  deliveryFee Float @default(0)
+
+  status ReservationStatus @default(PENDING)
+  notes  String?
+
+  items ReservationItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([buyerId])
+  @@index([scheduledFor])
+  @@index([areaId])
+  @@index([locationAreaId])
+  @@index([promoCodeId])
+}
+
+model ReservationItem {
+  id String @id @default(cuid())
+
+  reservationId String
+  reservation   Reservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+
+  productId String
+  product   Product @relation(fields: [productId], references: [id])
+
+  quantity        Int
+  price           Float
+  selectedOptions Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([reservationId])
+}
+
+model Upload {
+  id               String   @id @default(cuid())
+  fileOriginalName String   @map("file_original_name")
+  path             String
+  userId           String   @map("user_id")
+  extension        String   @db.VarChar(20)
+  type             String   @db.VarChar(50)
+  fileSize         BigInt   @map("file_size")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  categories Category[]
+  products   Product[]
+
+  @@index([userId])
+  @@index([type])
+  @@map("uploads")
+}

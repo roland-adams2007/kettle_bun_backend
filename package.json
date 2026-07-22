@@ -7,7 +7,7 @@
     "dev": "nodemon server.js",
     "worker": "node services/workers/email.worker.js",
     "dev:all": "concurrently \"nodemon server.js\" \"node -r dotenv/config services/workers/email.worker.js\" \"node -r dotenv/config services/workers/reservation.worker.js\"",
-    "workers:all": "concurrently \"node services/workers/email.worker.js\" \"node services/workers/reservation.worker.js\""
+    "start:all": "concurrently \"node server.js\" \"node services/workers/email.worker.js\" \"node services/workers/reservation.worker.js\""
   },
   "keywords": [],
   "author": "",

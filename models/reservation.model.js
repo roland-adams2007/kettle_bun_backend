@@ -39,13 +39,30 @@ async function enqueueStatusEmail(reservation) {
 
 async function cancelAutoTransition(reservationId) {
   try {
-    const job = await reservationQueue.getJob(
-      autoTransitionJobId(reservationId),
-    );
+    const job = await reservationQueue.getJob(autoTransitionJobId(reservationId));
     if (job) await job.remove();
   } catch (err) {
     console.error("❌ Failed to cancel scheduled status job:", err.message);
   }
+}
+
+// Turns { groupId: [optionId, ...] } into readable labels like
+// ["18\" Large", "Extra Cheese"], using the product's option groups.
+function resolveItemOptions(item) {
+  if (!item.selectedOptions || !item.product?.optionGroups) return [];
+
+  const labels = [];
+  for (const [groupId, optionIds] of Object.entries(item.selectedOptions)) {
+    const group = item.product.optionGroups.find((g) => g.id === groupId);
+    if (!group) continue;
+
+    const ids = Array.isArray(optionIds) ? optionIds : [optionIds];
+    for (const optionId of ids) {
+      const option = group.options.find((o) => o.id === optionId);
+      if (option) labels.push(option.name);
+    }
+  }
+  return labels;
 }
 
 const Reservation = {
@@ -136,7 +153,15 @@ const Reservation = {
         promoCode: true,
         items: {
           include: {
-            product: true,
+            product: {
+              include: {
+                optionGroups: {
+                  include: {
+                    options: true,
+                  },
+                },
+              },
+            },
           },
         },
       },
@@ -145,6 +170,14 @@ const Reservation = {
     if (!reservation) {
       return { success: false, message: "Reservation not found" };
     }
+
+    reservation.items = reservation.items.map((item) => ({
+      id: item.id,
+      quantity: item.quantity,
+      price: item.price,
+      options: resolveItemOptions(item),
+      product: { id: item.product.id, name: item.product.name },
+    }));
 
     return { success: true, data: reservation };
   },
@@ -345,15 +378,11 @@ const Reservation = {
 
     await enqueueStatusEmail(updated);
 
-    // Once the order reaches or passes the point the auto-job would fire,
-    // there's nothing left for it to do.
+
     if (
-      [
-        "OUT_FOR_DELIVERY",
-        "READY_FOR_PICKUP",
-        "COMPLETED",
-        "CANCELLED",
-      ].includes(status)
+      ["OUT_FOR_DELIVERY", "READY_FOR_PICKUP", "COMPLETED", "CANCELLED"].includes(
+        status,
+      )
     ) {
       await cancelAutoTransition(reservationId);
     }

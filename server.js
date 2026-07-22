@@ -46,11 +46,11 @@ app.use((req, res, next) => {
   }
 })();
 
-// app.use("/users", require("./routes/user.route"));
 app.use("/categories", require("./routes/category.route"));
 app.use("/products", require("./routes/product.route"));
 app.use("/areas", require("./routes/area.route"));
 app.use("/reservations", require("./routes/reservation.route"));
+app.use("/promo", require("./routes/promo.route"));
 app.use((req, res, next) => {
   return res.status(404).json({
     status: 404,
@@ -63,7 +63,6 @@ app.listen(port, function () {
   console.log(`Server running on port ${port}`);
 });
 
-// Graceful shutdown
 process.on("SIGINT", async () => {
   await prisma.$disconnect();
   console.log("Database disconnected");

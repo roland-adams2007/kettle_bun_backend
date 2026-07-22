@@ -1,6 +1,6 @@
 const { Worker } = require("bullmq");
 const { redis } = require("../../config/config.inc");
-const authEmailServices = require("../emails/auth-email.service");
+const orderEmailServices = require("../emails/order-email.service");
 
 const worker = new Worker(
   "emailQueue",
@@ -8,8 +8,8 @@ const worker = new Worker(
     const { type, payload } = job.data;
 
     switch (type) {
-      case "VERIFY_EMAIL":
-        await authEmailServices.sendVerificationEmail(payload);
+      case "ORDER_STATUS_EMAIL":
+        await orderEmailServices.sendOrderStatusEmail(payload);
         return true;
       default:
         throw new Error(`Unknown email job type: ${type}`);

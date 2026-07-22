@@ -1,5 +1,5 @@
 const { Queue } = require("bullmq");
-const { redis } = require("./../../config/config.inc");
+const { redis } = require("../../config/config.inc");
 
 const emailQueue = new Queue("emailQueue", {
   connection: redis,

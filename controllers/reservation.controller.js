@@ -41,7 +41,24 @@ const fetchOne = asyncHandler(async (req, res) => {
   responseHandler(res, result.data, "Reservation fetched");
 });
 
+const complete = asyncHandler(async (req, res) => {
+  const { reservationId } = req.params;
+
+  const result = await Reservation.complete({
+    reservationId,
+    ...req.body,
+  });
+
+  if (!result.success) {
+    res.statusCode = 400;
+    throw new Error(result.message);
+  }
+
+  responseHandler(res, result.data, "Reservation confirmed");
+});
+
 module.exports = {
   create,
   fetchOne,
+  complete,
 };

@@ -2,8 +2,51 @@ const prisma = require("../lib/prisma");
 const cache = require("../utils/cache");
 const Pickup = require("./pickup.model");
 const Product = require("./product.model");
+const emailQueue = require("../services/queues/email.queue");
+const reservationQueue = require("../services/queues/reservation.queue");
 
 const RESERVATION_TIMEOUT_MINUTES = 30;
+
+const VALID_STATUSES = [
+  "PENDING",
+  "CONFIRMED",
+  "PREPARING",
+  "OUT_FOR_DELIVERY",
+  "READY_FOR_PICKUP",
+  "COMPLETED",
+  "CANCELLED",
+];
+
+const autoTransitionJobId = (reservationId) => `auto-status-${reservationId}`;
+
+async function enqueueStatusEmail(reservation) {
+  try {
+    if (!reservation.buyer?.email) return;
+    await emailQueue.add("ORDER_STATUS_EMAIL", {
+      type: "ORDER_STATUS_EMAIL",
+      payload: {
+        to: reservation.buyer.email,
+        name: reservation.buyer.name,
+        reservationId: reservation.id,
+        status: reservation.status,
+        type: reservation.type,
+      },
+    });
+  } catch (err) {
+    console.error("❌ Failed to enqueue order status email:", err.message);
+  }
+}
+
+async function cancelAutoTransition(reservationId) {
+  try {
+    const job = await reservationQueue.getJob(
+      autoTransitionJobId(reservationId),
+    );
+    if (job) await job.remove();
+  } catch (err) {
+    console.error("❌ Failed to cancel scheduled status job:", err.message);
+  }
+}
 
 const Reservation = {
   async create(data) {
@@ -137,71 +180,186 @@ const Reservation = {
     return expired;
   },
 
-  async complete() {},
+  async complete(data) {
+    const {
+      reservationId,
+      buyerDetails,
+      type,
+      scheduledFor,
+      deliveryAddress,
+      areaId,
+      locationAreaId,
+      note,
+    } = data;
+
+    const reservation = await this.fetchData(reservationId);
+    if (!reservation.success) {
+      return { success: false, message: reservation.message };
+    }
+
+    if (reservation.data.status !== "PENDING") {
+      return { success: false, message: "Reservation is not pending" };
+    }
+
+    if (
+      !buyerDetails ||
+      !buyerDetails.name ||
+      !buyerDetails.phone ||
+      !buyerDetails.email
+    ) {
+      return {
+        success: false,
+        message: "Buyer name, phone, and email are required",
+      };
+    }
+
+    if (type !== "DELIVERY" && type !== "PICKUP") {
+      return { success: false, message: "Invalid fulfillment type" };
+    }
+
+    if (!scheduledFor) {
+      return { success: false, message: "Select a time" };
+    }
+    const scheduledDate = new Date(scheduledFor);
+    if (isNaN(scheduledDate.getTime()) || scheduledDate < new Date()) {
+      return { success: false, message: "Invalid schedule time" };
+    }
+
+    const updateData = {
+      type,
+      scheduledFor: scheduledDate,
+      notes: note ?? undefined,
+      status: "CONFIRMED",
+    };
+
+    if (type === "DELIVERY") {
+      if (!deliveryAddress) {
+        return { success: false, message: "Delivery address is required" };
+      }
+      if (!areaId) {
+        return { success: false, message: "Select a delivery area" };
+      }
+      const area = await prisma.deliveryArea.findFirst({
+        where: { id: areaId, isActive: true },
+      });
+      if (!area) {
+        return { success: false, message: "Delivery area not available" };
+      }
+
+      updateData.deliveryAddress = deliveryAddress;
+      updateData.areaId = areaId;
+
+      const freeDelivery =
+        reservation.data.promoCode?.discountType === "FREE_DELIVERY";
+      updateData.deliveryFee = freeDelivery ? 0 : area.deliveryFee;
+    } else {
+      if (!locationAreaId) {
+        return { success: false, message: "Select a pickup location" };
+      }
+      const locationArea = await prisma.locationArea.findFirst({
+        where: { id: locationAreaId, isActive: true },
+      });
+      if (!locationArea) {
+        return { success: false, message: "Pickup location not available" };
+      }
+
+      const withinHours = await Pickup.isWithinHours(scheduledDate);
+      if (!withinHours) {
+        return { success: false, message: "Outside pickup hours" };
+      }
+
+      updateData.locationAreaId = locationAreaId;
+      updateData.deliveryFee = 0;
+    }
+
+    let buyer = await prisma.reservationBuyer.findFirst({
+      where: { phone: buyerDetails.phone },
+    });
+
+    if (buyer) {
+      buyer = await prisma.reservationBuyer.update({
+        where: { id: buyer.id },
+        data: {
+          name: buyerDetails.name,
+          email: buyerDetails.email,
+        },
+      });
+    } else {
+      buyer = await prisma.reservationBuyer.create({
+        data: {
+          name: buyerDetails.name,
+          phone: buyerDetails.phone,
+          email: buyerDetails.email,
+        },
+      });
+    }
+
+    updateData.buyerId = buyer.id;
+
+    const updated = await prisma.reservation.update({
+      where: { id: reservationId },
+      data: updateData,
+      include: { buyer: true },
+    });
+
+    // Let the customer know their order is confirmed.
+    await enqueueStatusEmail(updated);
+
+    // Schedule the auto-transition to "out for delivery" / "ready for
+    // pickup" for whenever the order was promised. Staff can still move
+    // the status manually before then via updateStatus(), which cancels
+    // this job.
+    try {
+      const delay = Math.max(0, scheduledDate.getTime() - Date.now());
+      await reservationQueue.add(
+        "AUTO_STATUS_TRANSITION",
+        { reservationId },
+        { delay, jobId: autoTransitionJobId(reservationId) },
+      );
+    } catch (err) {
+      console.error("❌ Failed to schedule auto-status job:", err.message);
+    }
+
+    return { success: true, data: updated };
+  },
+
+  async updateStatus(reservationId, status) {
+    if (!VALID_STATUSES.includes(status)) {
+      return { success: false, message: "Invalid status" };
+    }
+
+    const existing = await prisma.reservation.findUnique({
+      where: { id: reservationId },
+      select: { id: true },
+    });
+
+    if (!existing) {
+      return { success: false, message: "Reservation not found" };
+    }
+
+    const updated = await prisma.reservation.update({
+      where: { id: reservationId },
+      data: { status },
+      include: { buyer: true },
+    });
+
+    await enqueueStatusEmail(updated);
+
+    // Once the order reaches or passes the point the auto-job would fire,
+    // there's nothing left for it to do.
+    if (
+      [
+        "OUT_FOR_DELIVERY",
+        "READY_FOR_PICKUP",
+        "COMPLETED",
+        "CANCELLED",
+      ].includes(status)
+    ) {
+      await cancelAutoTransition(reservationId);
+    }
+
+    return { success: true, data: updated };
+  },
 };
 
 module.exports = Reservation;
-
-// const Reservation = {
-//   async create(data) {
-//     const { type, locationId, items, scheduledFor } = data;
-
-//     if (!locationId) {
-//       return { success: false, message: "Select a location" };
-//     }
-//     if (!items || items.length === 0) {
-//       return { success: false, message: "No item found" };
-//     }
-//     if (!scheduledFor) {
-//       return { success: false, message: "Select a time" };
-//     }
-
-//     const normalizedType = type === "pickup" ? "PICKUP" : "DELIVERY";
-
-//     if (normalizedType === "PICKUP") {
-//       const withinHours = await Pickup.isWithinHours();
-//       if (!withinHours) {
-//         return { success: false, message: "Outside pickup hours" };
-//       }
-//     }
-
-//     const model = normalizedType === "PICKUP" ? prisma.locationArea : prisma.deliveryArea;
-//     const subArea = await model.findFirst({
-//       where: {
-//         id: locationId,
-//         isActive: true,
-//       },
-//     });
-
-//     if (!subArea) {
-//       return { success: false, message: "Location not available" };
-//     }
-
-//     const relationKey = normalizedType === "PICKUP" ? "locationAreaId" : "areaId";
-
-//     const reservation = await prisma.reservation.create({
-//       data: {
-//         type: normalizedType,
-//         scheduledFor: new Date(scheduledFor),
-//         [relationKey]: locationId,
-//         items: {
-//           create: items.map((item) => ({
-//             productId: item.productId,
-//             quantity: item.quantity,
-//             price: item.price,
-//             selectedOptions: item.selectedOptions ?? undefined,
-//           })),
-//         },
-//       },
-//       select: {
-//         id: true,
-//         status: true,
-//         items: true,
-//       },
-//     });
-
-//     return { success: true, data: reservation };
-//   },
-// };
-
-// module.exports = Reservation;
